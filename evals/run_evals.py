@@ -197,7 +197,14 @@ async def run_all(limit: int, offset: int = 0) -> dict:
 
     summary = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "model": get_settings().gemini_model,
+        "provider": get_settings().llm_provider,
+        "model": (
+            get_settings().groq_model
+            if get_settings().llm_provider == "groq"
+            else get_settings().openai_model
+            if get_settings().llm_provider == "openai"
+            else get_settings().gemini_model
+        ),
         "intents_evaluated": total,
         "passed": passed,
         "task_success_rate_pct": round((passed / total) * 100, 1) if total else 0,

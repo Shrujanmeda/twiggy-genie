@@ -345,7 +345,7 @@ async def _run_openai_compat_loop(
     last_sec_id: int,
     max_steps: int,
 ) -> AsyncGenerator[dict[str, Any], None]:
-    client_kwargs: dict[str, Any] = {"api_key": api_key, "timeout": 20.0, "max_retries": 1}
+    client_kwargs: dict[str, Any] = {"api_key": api_key, "timeout": 15.0, "max_retries": 0}
     if base_url:
         client_kwargs["base_url"] = base_url
     client = OpenAI(**client_kwargs)
@@ -361,6 +361,7 @@ async def _run_openai_compat_loop(
     final_text = ""
 
     for _ in range(max_steps):
+        # Some models (like Llama on Groq) return tool_calls cleanly; keep tool_choice='auto'
         resp = await asyncio.to_thread(
             client.chat.completions.create,
             model=model_name,
