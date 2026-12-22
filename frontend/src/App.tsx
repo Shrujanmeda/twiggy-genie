@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Sparkles, Store, ShieldCheck, Settings2, MapPin, ShieldAlert } from 'lucide-react';
+import { Sparkles, Store, ShieldCheck, Settings2, MapPin, ShieldAlert, ShoppingBag, X } from 'lucide-react';
 import { api, getToken, setToken } from './api';
 import { Cart, Order, PreferenceMemory, User } from './types';
 import { AuthModal } from './components/AuthModal';
@@ -18,6 +18,7 @@ export function App() {
   const [memory, setMemory] = useState<PreferenceMemory | null>(null);
   const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [mobileCartOpen, setMobileCartOpen] = useState(false);
   const [shieldCount, setShieldCount] = useState(0);
   const [groupId, setGroupId] = useState<string | null>(() =>
     new URLSearchParams(window.location.search).get('group')
@@ -235,6 +236,46 @@ export function App() {
           />
         </div>
       </main>
+
+      {/* Mobile Floating Cart / Orders Button */}
+      <button
+        onClick={() => setMobileCartOpen(true)}
+        className="lg:hidden fixed bottom-20 right-4 z-40 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-brand-500 hover:bg-brand-600 text-white text-xs font-bold shadow-xl shadow-brand-500/30 border border-brand-400/40"
+        aria-label="Open Cart and Orders"
+      >
+        <ShoppingBag className="w-4 h-4" />
+        <span>
+          {cart?.item_count ? `${cart.item_count} · ₹${cart.total}` : `Orders (${orders.length})`}
+        </span>
+      </button>
+
+      {/* Mobile Slide-Over Cart / Orders Drawer */}
+      {mobileCartOpen && (
+        <div className="lg:hidden fixed inset-0 z-50 flex justify-end bg-black/65 backdrop-blur-sm">
+          <div className="w-full max-w-sm h-full bg-surface-950 border-l border-slate-800 flex flex-col p-3 gap-2">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-xs font-bold text-slate-300 uppercase tracking-wider">Cart & Live Orders</span>
+              <button
+                onClick={() => setMobileCartOpen(false)}
+                className="p-1.5 rounded-lg bg-surface-900 border border-slate-800 text-slate-400 hover:text-white"
+                aria-label="Close Cart Drawer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 min-h-0">
+              <LiveCartPanel
+                cart={cart}
+                orders={orders}
+                activeOrderId={activeOrderId}
+                onCartUpdate={setCart}
+                onOrdersRefresh={refreshAll}
+                onClearActiveOrder={() => setActiveOrderId(null)}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       <ProfileDrawer
         user={user}

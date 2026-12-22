@@ -156,6 +156,13 @@ Model: **`gemini-3.5-flash-lite`** · Dataset: `data/intents.json` (first 25 int
 
 ---
 
+### Day 2 Update (22 Dec) — Multi-Provider Fast Router & UX Polish
+- **3-provider failover + circuit breaker** (`backend/app/services/agent.py`): single canonical tool schema supporting **OpenAI (`gpt-4o-mini`) → Groq (`llama-3.3-70b-versatile`) → Gemini (`gemini-3.5-flash-lite`)** with automatic instant failover and a 5-minute quota cooldown circuit breaker.
+- **Fuzzy dish search fallback** (`backend/app/services/commerce.py`): multi-word queries with zero exact hits fall back to keyword matching (e.g., *"paneer biryani"* in Pune now surfaces real Pune Paneer/Rice alternatives instead of looping to `max_steps`).
+- **Mobile Cart & Orders Drawer** (`frontend/src/App.tsx`): floating pill and slide-over drawer on mobile/tablet screens so checkout and live SSE tracking work seamlessly across viewports.
+
+---
+
 ## AI Usage Log
 - **Tools used:** Antigravity (Gemini) for scaffolding boilerplate, React UI styling, MCP SDK v2 migration lookup, and writing pytest/eval harness skeletons.
 - **What I verified & decided myself:**
