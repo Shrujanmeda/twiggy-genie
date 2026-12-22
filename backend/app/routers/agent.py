@@ -73,4 +73,4 @@ async def chat_stream(
         ):
             yield {"event": ev["type"], "data": json.dumps(ev, default=str)}
 
-    return EventSourceResponse(event_gen())
+    return EventSourceResponse(event_gen(), sep="\n")

@@ -273,7 +273,7 @@ async def stream_order_status(order_id: str, user: User = Depends(get_current_us
                 return
             await asyncio.sleep(2.5)
 
-    return EventSourceResponse(event_gen())
+    return EventSourceResponse(event_gen(), sep="\n")
 
 
 @router.get("/memory")

@@ -190,88 +190,100 @@ export const GenieChat: React.FC<Props> = ({ user, memory, onCartUpdate, onOrder
       let buffer = '';
       let finalReply = '';
 
+      const processFrame = (frame: string) => {
+        const dataLine = frame.split(/\r?\n/).find((l) => l.startsWith('data:'));
+        if (!dataLine) return;
+        const raw = dataLine.slice(5).trim();
+        if (!raw) return;
+        let ev: any;
+        try {
+          ev = JSON.parse(raw);
+        } catch {
+          return;
+        }
+
+        if (ev.type === 'tool_start') {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === botId
+                ? { ...m, tool_calls: [...m.tool_calls, { tool: ev.tool, args: ev.args || {}, status: 'running' }] }
+                : m
+            )
+          );
+        } else if (ev.type === 'tool_end') {
+          setMessages((prev) =>
+            prev.map((m) => {
+              if (m.id !== botId) return m;
+              const updated = [...m.tool_calls];
+              const idx = updated.findIndex((t) => t.tool === ev.tool && t.status === 'running');
+              const entry: ToolTrace = {
+                tool: ev.tool,
+                args: ev.args || {},
+                ok: ev.ok,
+                latency_ms: ev.latency_ms,
+                result: ev.result,
+                status: 'done',
+              };
+              if (idx >= 0) updated[idx] = entry;
+              else updated.push(entry);
+              return { ...m, tool_calls: updated };
+            })
+          );
+        } else if (ev.type === 'guardrail') {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === botId
+                ? { ...m, guardrail_events: [...m.guardrail_events, ev.event as GuardrailEvent] }
+                : m
+            )
+          );
+          onRefreshSecurity();
+        } else if (ev.type === 'token') {
+          finalReply += ev.text || '';
+          setMessages((prev) =>
+            prev.map((m) => (m.id === botId ? { ...m, content: m.content + (ev.text || '') } : m))
+          );
+        } else if (ev.type === 'cart') {
+          onCartUpdate(ev.cart);
+        } else if (ev.type === 'done') {
+          if (ev.placed_order_id) onOrderPlaced(ev.placed_order_id);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === botId ? { ...m, content: ev.reply || m.content, streaming: false } : m
+            )
+          );
+          if (ev.reply || finalReply) speak(ev.reply || finalReply);
+        } else if (ev.type === 'error') {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === botId
+                ? { ...m, content: `⚠️ ${ev.message || 'Something went wrong.'}`, streaming: false }
+                : m
+            )
+          );
+        }
+      };
+
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
 
-        const frames = buffer.split('\n\n');
+        // sse-starlette emits CRLF (\r\n\r\n) by default; support both CRLF and LF.
+        const frames = buffer.split(/\r?\n\r?\n/);
         buffer = frames.pop() || '';
-
         for (const frame of frames) {
-          const dataLine = frame.split('\n').find((l) => l.startsWith('data:'));
-          if (!dataLine) continue;
-          const raw = dataLine.slice(5).trim();
-          if (!raw) continue;
-          let ev: any;
-          try {
-            ev = JSON.parse(raw);
-          } catch {
-            continue;
-          }
-
-          if (ev.type === 'tool_start') {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === botId
-                  ? { ...m, tool_calls: [...m.tool_calls, { tool: ev.tool, args: ev.args || {}, status: 'running' }] }
-                  : m
-              )
-            );
-          } else if (ev.type === 'tool_end') {
-            setMessages((prev) =>
-              prev.map((m) => {
-                if (m.id !== botId) return m;
-                const updated = [...m.tool_calls];
-                const idx = updated.findIndex((t) => t.tool === ev.tool && t.status === 'running');
-                const entry: ToolTrace = {
-                  tool: ev.tool,
-                  args: ev.args || {},
-                  ok: ev.ok,
-                  latency_ms: ev.latency_ms,
-                  result: ev.result,
-                  status: 'done',
-                };
-                if (idx >= 0) updated[idx] = entry;
-                else updated.push(entry);
-                return { ...m, tool_calls: updated };
-              })
-            );
-          } else if (ev.type === 'guardrail') {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === botId
-                  ? { ...m, guardrail_events: [...m.guardrail_events, ev.event as GuardrailEvent] }
-                  : m
-              )
-            );
-            onRefreshSecurity();
-          } else if (ev.type === 'token') {
-            finalReply += ev.text || '';
-            setMessages((prev) =>
-              prev.map((m) => (m.id === botId ? { ...m, content: m.content + (ev.text || '') } : m))
-            );
-          } else if (ev.type === 'cart') {
-            onCartUpdate(ev.cart);
-          } else if (ev.type === 'done') {
-            if (ev.placed_order_id) onOrderPlaced(ev.placed_order_id);
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === botId ? { ...m, content: ev.reply || m.content, streaming: false } : m
-              )
-            );
-            if (ev.reply || finalReply) speak(ev.reply || finalReply);
-          } else if (ev.type === 'error') {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === botId
-                  ? { ...m, content: `⚠️ ${ev.message || 'Something went wrong.'}`, streaming: false }
-                  : m
-              )
-            );
-          }
+          processFrame(frame);
         }
       }
+      if (buffer.trim()) {
+        for (const frame of buffer.split(/\r?\n\r?\n/)) {
+          processFrame(frame);
+        }
+      }
+      setMessages((prev) =>
+        prev.map((m) => (m.id === botId && m.streaming ? { ...m, streaming: false } : m))
+      );
     } catch (err: any) {
       setMessages((prev) =>
         prev.map((m) =>

@@ -300,10 +300,10 @@ def _max_security_event_id(db: Session, user_id: str) -> int:
 
 def _cap_tool_payload(result: Any) -> Any:
     if isinstance(result, dict):
-        if "dishes" in result and isinstance(result["dishes"], list) and len(result["dishes"]) > 12:
-            return {**result, "dishes": result["dishes"][:12], "truncated": True}
-        if "restaurants" in result and isinstance(result["restaurants"], list) and len(result["restaurants"]) > 8:
-            return {**result, "restaurants": result["restaurants"][:8], "truncated": True}
+        if "dishes" in result and isinstance(result["dishes"], list) and len(result["dishes"]) > 6:
+            return {**result, "dishes": result["dishes"][:6], "truncated": True}
+        if "restaurants" in result and isinstance(result["restaurants"], list) and len(result["restaurants"]) > 5:
+            return {**result, "restaurants": result["restaurants"][:5], "truncated": True}
     return result
 
 
