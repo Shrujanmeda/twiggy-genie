@@ -222,6 +222,28 @@ def search_dishes(
         q = q.filter(Dish.spice_level <= int(max_spice))
 
     rows = q.order_by(Dish.rating.desc(), Dish.price.asc()).limit(250).all()
+    exact_match = True
+    if not rows and query and len(query.strip().split()) > 1:
+        # Multi-word fuzzy fallback (e.g. "paneer biryani" -> matches dishes containing "paneer" OR "biryani")
+        exact_match = False
+        from sqlalchemy import or_
+        words = [w.strip() for w in query.strip().split() if len(w.strip()) >= 3]
+        if words:
+            fq = db.query(Dish, Restaurant).join(Restaurant, Dish.restaurant_id == Restaurant.id)
+            if target_city and target_city.lower() != "all":
+                fq = fq.filter(Restaurant.city.ilike(target_city))
+            if open_only:
+                fq = fq.filter(Restaurant.is_open.is_(True))
+            if cuisine:
+                fq = fq.filter(Restaurant.cuisine.ilike(f"%{cuisine.strip()}%"))
+            fq = fq.filter(or_(*[Dish.name.ilike(f"%{w}%") for w in words]))
+            if max_price is not None:
+                fq = fq.filter(Dish.price <= int(max_price))
+            if min_spice is not None:
+                fq = fq.filter(Dish.spice_level >= int(min_spice))
+            if max_spice is not None:
+                fq = fq.filter(Dish.spice_level <= int(max_spice))
+            rows = fq.order_by(Dish.rating.desc(), Dish.price.asc()).limit(250).all()
     results = []
     for d, r in rows:
         safety = check_dish_safety(user.diet, user.allergens, d.veg_type, d.jain_friendly, d.allergens)
@@ -247,6 +269,7 @@ def search_dishes(
                 "eta_minutes": eta_min,
                 "distance_km": dist_km,
                 "rating": d.rating,
+                "exact_match": exact_match,
                 "safe_for_user": safety.allowed,
                 "blocked_reasons": safety.reasons,
             }

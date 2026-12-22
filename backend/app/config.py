@@ -17,6 +17,11 @@ class Settings(BaseSettings):
     database_url: str = f"sqlite:///{(ROOT_DIR / 'twiggy_dev.db').as_posix()}"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
+    openai_api_key: str = ""
+    openai_model: str = "gpt-4o-mini"
+    groq_api_key: str = ""
+    groq_model: str = "llama-3.3-70b-versatile"
+    llm_provider: str = "auto"  # auto | openai | groq | gemini
     jwt_secret: str = ""
     mcp_confirmation_ttl_seconds: int = 600
     high_value_threshold_inr: int = 2000
