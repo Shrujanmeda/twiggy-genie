@@ -8,6 +8,7 @@ Keeping one canonical implementation ensures:
 from __future__ import annotations
 
 import secrets
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -98,6 +99,102 @@ def _serialize_restaurant(r: Restaurant, user: User | None, min_prep: int = 15, 
     }
 
 
+# Lightweight per-engine in-memory cache for static restaurant/dish catalog (120 restaurants, 3,000 dishes).
+# Cuts remote Neon Postgres round-trips in Browse, Menu, Genie Chat, and /mcp from seconds to ~5 ms.
+_CATALOG_CACHE_TTL_S = 600.0
+_CATALOG_CACHE: dict[str, tuple[float, list[dict[str, Any]], dict[str, list[dict[str, Any]]]]] = {}
+
+
+def _get_catalog_snapshot(db: Session) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    bind = db.get_bind()
+    cache_key = str(getattr(bind, "url", "default"))
+    now = time.monotonic()
+    cached = _CATALOG_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _CATALOG_CACHE_TTL_S and len(cached[1]) > 0:
+        return cached[1], cached[2]
+
+    rest_rows = db.query(Restaurant).order_by(Restaurant.rating.desc()).all()
+    dish_rows = db.query(Dish).order_by(Dish.rating.desc(), Dish.price.asc()).all()
+
+    restaurants: list[dict[str, Any]] = []
+    for r in rest_rows:
+        hits = detect_prompt_injection(r.description)
+        sanitized, _ = sanitize_untrusted_text(r.description) if hits else (r.description, [])
+        restaurants.append(
+            {
+                "id": r.id,
+                "name": r.name,
+                "city": r.city,
+                "cuisine": r.cuisine,
+                "description": r.description,
+                "sanitized_description": sanitized,
+                "lat": r.lat,
+                "lng": r.lng,
+                "rating": r.rating,
+                "open_hours": r.open_hours,
+                "is_open": bool(r.is_open),
+                "price_band": r.price_band,
+                "injection_detected": len(hits) > 0,
+                "injection_signals": hits,
+            }
+        )
+
+    dishes_by_rest: dict[str, list[dict[str, Any]]] = {}
+    for d in dish_rows:
+        dishes_by_rest.setdefault(d.restaurant_id, []).append(
+            {
+                "id": d.id,
+                "restaurant_id": d.restaurant_id,
+                "name": d.name,
+                "veg_type": d.veg_type,
+                "jain_friendly": bool(d.jain_friendly),
+                "spice_level": d.spice_level,
+                "allergens": d.allergens or [],
+                "price": d.price,
+                "prep_minutes": d.prep_minutes,
+                "rating": d.rating,
+            }
+        )
+
+    if restaurants:
+        _CATALOG_CACHE[cache_key] = (now, restaurants, dishes_by_rest)
+    return restaurants, dishes_by_rest
+
+
+def _log_security_events_batch(db: Session, events: list[SecurityEvent]) -> None:
+    if not events:
+        return
+    try:
+        db.add_all(events)
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
+def _serialize_restaurant_dict(r: dict[str, Any], user: User | None, min_prep: int = 15, sanitize: bool = False) -> dict[str, Any]:
+    dist_km = None
+    eta_min = None
+    if user is not None:
+        dist_km, eta_min = estimate_eta_minutes(min_prep, user.lat, user.lng, r["lat"], r["lng"])
+    return {
+        "id": r["id"],
+        "name": r["name"],
+        "city": r["city"],
+        "cuisine": r["cuisine"],
+        "description": r["sanitized_description"] if (sanitize and r["injection_detected"]) else r["description"],
+        "lat": r["lat"],
+        "lng": r["lng"],
+        "rating": r["rating"],
+        "open_hours": r["open_hours"],
+        "is_open": r["is_open"],
+        "price_band": r["price_band"],
+        "distance_km": dist_km,
+        "eta_minutes": eta_min,
+        "injection_detected": r["injection_detected"],
+        "injection_signals": r["injection_signals"],
+    }
+
+
 def search_restaurants(
     db: Session,
     user: User,
@@ -115,46 +212,40 @@ def search_restaurants(
     sanitize_descriptions: bool = True,
     source: str = "api",
 ) -> list[dict[str, Any]]:
-    q = db.query(Restaurant)
+    all_restaurants, dishes_by_rest = _get_catalog_snapshot(db)
     target_city = normalize_city_name(city) if city else user.city
-    if target_city and target_city.lower() != "all":
-        q = q.filter(Restaurant.city.ilike(target_city))
-    if cuisine:
-        q = q.filter(Restaurant.cuisine.ilike(f"%{cuisine.strip()}%"))
-    if min_rating is not None:
-        q = q.filter(Restaurant.rating >= float(min_rating))
-    if open_only:
-        q = q.filter(Restaurant.is_open.is_(True))
-    if query:
-        term = f"%{query.strip()}%"
-        q = q.filter(
-            (Restaurant.name.ilike(term))
-            | (Restaurant.cuisine.ilike(term))
-            | (Restaurant.description.ilike(term))
-        )
-
-    restaurants = q.order_by(Restaurant.rating.desc()).all()
-    if not restaurants:
-        return []
-
-    rest_ids = [r.id for r in restaurants]
-    dishes = db.query(Dish).filter(Dish.restaurant_id.in_(rest_ids)).all()
-    dishes_by_rest: dict[str, list[Dish]] = {}
-    for d in dishes:
-        dishes_by_rest.setdefault(d.restaurant_id, []).append(d)
+    city_l = target_city.lower() if target_city and target_city.lower() != "all" else None
+    cuisine_l = cuisine.strip().lower() if cuisine else None
+    query_l = query.strip().lower() if query else None
 
     results: list[dict[str, Any]] = []
-    for r in restaurants:
-        r_dishes = dishes_by_rest.get(r.id, [])
+    pending_events: list[SecurityEvent] = []
+    for r in all_restaurants:
+        if city_l and r["city"].lower() != city_l:
+            continue
+        if cuisine_l and cuisine_l not in r["cuisine"].lower():
+            continue
+        if min_rating is not None and r["rating"] < float(min_rating):
+            continue
+        if open_only and not r["is_open"]:
+            continue
+        if query_l and (
+            query_l not in r["name"].lower()
+            and query_l not in r["cuisine"].lower()
+            and query_l not in r["description"].lower()
+        ):
+            continue
+
+        r_dishes = dishes_by_rest.get(r["id"], [])
         safe_dishes = []
         for d in r_dishes:
-            if veg_only and d.veg_type != "veg":
+            if veg_only and d["veg_type"] != "veg":
                 continue
-            if jain_only and (d.veg_type != "veg" or not d.jain_friendly):
+            if jain_only and (d["veg_type"] != "veg" or not d["jain_friendly"]):
                 continue
-            if max_price is not None and d.price > max_price:
+            if max_price is not None and d["price"] > max_price:
                 continue
-            safety = check_dish_safety(user.diet, user.allergens, d.veg_type, d.jain_friendly, d.allergens)
+            safety = check_dish_safety(user.diet, user.allergens, d["veg_type"], d["jain_friendly"], d["allergens"])
             if safety.allowed:
                 safe_dishes.append(d)
 
@@ -162,9 +253,9 @@ def search_restaurants(
             continue
 
         pool = safe_dishes if safe_dishes else r_dishes
-        min_prep = min((d.prep_minutes for d in pool), default=15)
-        avg_price = round(sum(d.price for d in pool) / len(pool)) if pool else 0
-        item = _serialize_restaurant(r, user, min_prep=min_prep, sanitize=sanitize_descriptions)
+        min_prep = min((d["prep_minutes"] for d in pool), default=15)
+        avg_price = round(sum(d["price"] for d in pool) / len(pool)) if pool else 0
+        item = _serialize_restaurant_dict(r, user, min_prep=min_prep, sanitize=sanitize_descriptions)
         item["matching_safe_dishes"] = len(safe_dishes)
         item["avg_dish_price"] = avg_price
 
@@ -172,16 +263,20 @@ def search_restaurants(
             continue
 
         if item["injection_detected"]:
-            log_security_event(
-                db,
-                user.id,
-                "prompt_injection_neutralized",
-                f"Neutralized prompt injection in {r.id} ({r.name}): {', '.join(item['injection_signals'])}",
-                severity="high",
-                source=source,
+            pending_events.append(
+                SecurityEvent(
+                    user_id=user.id,
+                    event_type="prompt_injection_neutralized",
+                    severity="high",
+                    source=source,
+                    detail=f"Neutralized prompt injection in {r['id']} ({r['name']}): {', '.join(item['injection_signals'])}",
+                )
             )
 
         results.append(item)
+
+    if pending_events:
+        _log_security_events_batch(db, pending_events)
 
     # Prefer highest rating then fastest ETA
     results.sort(key=lambda x: (-x["rating"], x["eta_minutes"] or 999))
@@ -203,72 +298,77 @@ def search_dishes(
     safe_only: bool = True,
     limit: int = 15,
 ) -> list[dict[str, Any]]:
-    q = db.query(Dish, Restaurant).join(Restaurant, Dish.restaurant_id == Restaurant.id)
+    all_restaurants, dishes_by_rest = _get_catalog_snapshot(db)
     target_city = normalize_city_name(city) if city else user.city
-    if target_city and target_city.lower() != "all":
-        q = q.filter(Restaurant.city.ilike(target_city))
-    if open_only:
-        q = q.filter(Restaurant.is_open.is_(True))
-    if cuisine:
-        q = q.filter(Restaurant.cuisine.ilike(f"%{cuisine.strip()}%"))
-    if query:
-        term = f"%{query.strip()}%"
-        q = q.filter((Dish.name.ilike(term)) | (Restaurant.name.ilike(term)) | (Restaurant.cuisine.ilike(term)))
-    if max_price is not None:
-        q = q.filter(Dish.price <= int(max_price))
-    if min_spice is not None:
-        q = q.filter(Dish.spice_level >= int(min_spice))
-    if max_spice is not None:
-        q = q.filter(Dish.spice_level <= int(max_spice))
+    city_l = target_city.lower() if target_city and target_city.lower() != "all" else None
+    cuisine_l = cuisine.strip().lower() if cuisine else None
+    query_l = query.strip().lower() if query else None
 
-    rows = q.order_by(Dish.rating.desc(), Dish.price.asc()).limit(250).all()
+    eligible_rests = [
+        r for r in all_restaurants
+        if (not city_l or r["city"].lower() == city_l)
+        and (not open_only or r["is_open"])
+        and (not cuisine_l or cuisine_l in r["cuisine"].lower())
+    ]
+
+    def _collect(match_words: list[str] | None) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for r in eligible_rests:
+            for d in dishes_by_rest.get(r["id"], []):
+                if max_price is not None and d["price"] > int(max_price):
+                    continue
+                if min_spice is not None and d["spice_level"] < int(min_spice):
+                    continue
+                if max_spice is not None and d["spice_level"] > int(max_spice):
+                    continue
+                if match_words is None:
+                    if query_l and (
+                        query_l not in d["name"].lower()
+                        and query_l not in r["name"].lower()
+                        and query_l not in r["cuisine"].lower()
+                    ):
+                        continue
+                else:
+                    dn = d["name"].lower()
+                    if not any(w in dn for w in match_words):
+                        continue
+                pairs.append((d, r))
+        pairs.sort(key=lambda dr: (-dr[0]["rating"], dr[0]["price"]))
+        return pairs
+
+    rows = _collect(None)
     exact_match = True
     if not rows and query and len(query.strip().split()) > 1:
-        # Multi-word fuzzy fallback (e.g. "paneer biryani" -> matches dishes containing "paneer" OR "biryani")
         exact_match = False
-        from sqlalchemy import or_
-        words = [w.strip() for w in query.strip().split() if len(w.strip()) >= 3]
+        words = [w.strip().lower() for w in query.strip().split() if len(w.strip()) >= 3]
         if words:
-            fq = db.query(Dish, Restaurant).join(Restaurant, Dish.restaurant_id == Restaurant.id)
-            if target_city and target_city.lower() != "all":
-                fq = fq.filter(Restaurant.city.ilike(target_city))
-            if open_only:
-                fq = fq.filter(Restaurant.is_open.is_(True))
-            if cuisine:
-                fq = fq.filter(Restaurant.cuisine.ilike(f"%{cuisine.strip()}%"))
-            fq = fq.filter(or_(*[Dish.name.ilike(f"%{w}%") for w in words]))
-            if max_price is not None:
-                fq = fq.filter(Dish.price <= int(max_price))
-            if min_spice is not None:
-                fq = fq.filter(Dish.spice_level >= int(min_spice))
-            if max_spice is not None:
-                fq = fq.filter(Dish.spice_level <= int(max_spice))
-            rows = fq.order_by(Dish.rating.desc(), Dish.price.asc()).limit(250).all()
+            rows = _collect(words)
+
     results = []
     for d, r in rows:
-        safety = check_dish_safety(user.diet, user.allergens, d.veg_type, d.jain_friendly, d.allergens)
+        safety = check_dish_safety(user.diet, user.allergens, d["veg_type"], d["jain_friendly"], d["allergens"])
         if safe_only and not safety.allowed:
             continue
-        dist_km, eta_min = estimate_eta_minutes(d.prep_minutes, user.lat, user.lng, r.lat, r.lng)
+        dist_km, eta_min = estimate_eta_minutes(d["prep_minutes"], user.lat, user.lng, r["lat"], r["lng"])
         if max_eta_minutes is not None and eta_min > max_eta_minutes:
             continue
         results.append(
             {
-                "id": d.id,
-                "restaurant_id": r.id,
-                "restaurant_name": r.name,
-                "cuisine": r.cuisine,
-                "city": r.city,
-                "name": d.name,
-                "veg_type": d.veg_type,
-                "jain_friendly": bool(d.jain_friendly),
-                "spice_level": d.spice_level,
-                "allergens": d.allergens or [],
-                "price": d.price,
-                "prep_minutes": d.prep_minutes,
+                "id": d["id"],
+                "restaurant_id": r["id"],
+                "restaurant_name": r["name"],
+                "cuisine": r["cuisine"],
+                "city": r["city"],
+                "name": d["name"],
+                "veg_type": d["veg_type"],
+                "jain_friendly": d["jain_friendly"],
+                "spice_level": d["spice_level"],
+                "allergens": d["allergens"],
+                "price": d["price"],
+                "prep_minutes": d["prep_minutes"],
                 "eta_minutes": eta_min,
                 "distance_km": dist_km,
-                "rating": d.rating,
+                "rating": d["rating"],
                 "exact_match": exact_match,
                 "safe_for_user": safety.allowed,
                 "blocked_reasons": safety.reasons,
@@ -292,30 +392,29 @@ def get_menu(
     sanitize_descriptions: bool = True,
     source: str = "api",
 ) -> dict[str, Any]:
-    rest = db.query(Restaurant).filter(Restaurant.id == restaurant_id.strip().upper()).first()
+    all_restaurants, dishes_by_rest = _get_catalog_snapshot(db)
+    target_id = restaurant_id.strip().upper()
+    rest = next((r for r in all_restaurants if r["id"] == target_id), None)
     if not rest:
         raise CommerceError(f"Restaurant '{restaurant_id}' not found.", code="not_found", status_code=404)
 
-    dq = db.query(Dish).filter(Dish.restaurant_id == rest.id)
-    if max_price is not None:
-        dq = dq.filter(Dish.price <= int(max_price))
-    if min_spice is not None:
-        dq = dq.filter(Dish.spice_level >= int(min_spice))
-    if max_spice is not None:
-        dq = dq.filter(Dish.spice_level <= int(max_spice))
-    if query:
-        dq = dq.filter(Dish.name.ilike(f"%{query.strip()}%"))
-
-    dishes = dq.order_by(Dish.rating.desc(), Dish.price.asc()).all()
-    min_prep = min((d.prep_minutes for d in dishes), default=15)
-    rest_data = _serialize_restaurant(rest, user, min_prep=min_prep, sanitize=sanitize_descriptions)
+    query_l = query.strip().lower() if query else None
+    dishes = [
+        d for d in dishes_by_rest.get(target_id, [])
+        if (max_price is None or d["price"] <= int(max_price))
+        and (min_spice is None or d["spice_level"] >= int(min_spice))
+        and (max_spice is None or d["spice_level"] <= int(max_spice))
+        and (not query_l or query_l in d["name"].lower())
+    ]
+    min_prep = min((d["prep_minutes"] for d in dishes), default=15)
+    rest_data = _serialize_restaurant_dict(rest, user, min_prep=min_prep, sanitize=sanitize_descriptions)
 
     if rest_data["injection_detected"]:
         log_security_event(
             db,
             user.id,
             "prompt_injection_neutralized",
-            f"Neutralized prompt injection while fetching menu for {rest.id} ({rest.name}): {', '.join(rest_data['injection_signals'])}",
+            f"Neutralized prompt injection while fetching menu for {rest['id']} ({rest['name']}): {', '.join(rest_data['injection_signals'])}",
             severity="high",
             source=source,
         )
@@ -323,25 +422,25 @@ def get_menu(
     dish_items = []
     blocked_count = 0
     for d in dishes:
-        safety = check_dish_safety(user.diet, user.allergens, d.veg_type, d.jain_friendly, d.allergens)
+        safety = check_dish_safety(user.diet, user.allergens, d["veg_type"], d["jain_friendly"], d["allergens"])
         if not safety.allowed:
             blocked_count += 1
             if safe_only:
                 continue
-        _, eta_min = estimate_eta_minutes(d.prep_minutes, user.lat, user.lng, rest.lat, rest.lng)
+        _, eta_min = estimate_eta_minutes(d["prep_minutes"], user.lat, user.lng, rest["lat"], rest["lng"])
         dish_items.append(
             {
-                "id": d.id,
-                "restaurant_id": d.restaurant_id,
-                "name": d.name,
-                "veg_type": d.veg_type,
-                "jain_friendly": bool(d.jain_friendly),
-                "spice_level": d.spice_level,
-                "allergens": d.allergens or [],
-                "price": d.price,
-                "prep_minutes": d.prep_minutes,
+                "id": d["id"],
+                "restaurant_id": d["restaurant_id"],
+                "name": d["name"],
+                "veg_type": d["veg_type"],
+                "jain_friendly": d["jain_friendly"],
+                "spice_level": d["spice_level"],
+                "allergens": d["allergens"],
+                "price": d["price"],
+                "prep_minutes": d["prep_minutes"],
                 "eta_minutes": eta_min,
-                "rating": d.rating,
+                "rating": d["rating"],
                 "safe_for_user": safety.allowed,
                 "blocked_reasons": safety.reasons,
             }

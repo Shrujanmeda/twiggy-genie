@@ -18,6 +18,7 @@ export const RestaurantBrowser: React.FC<Props> = ({ user, onCartUpdate, onGroup
   const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
   const [selected, setSelected] = useState<Restaurant | null>(null);
   const [dishes, setDishes] = useState<Dish[]>([]);
+  const [menuLoading, setMenuLoading] = useState(false);
   const [safeOnly, setSafeOnly] = useState(false);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
@@ -44,9 +45,17 @@ export const RestaurantBrowser: React.FC<Props> = ({ user, onCartUpdate, onGroup
 
   const openMenu = async (r: Restaurant, safe = safeOnly) => {
     setSelected(r);
+    setDishes([]);
+    setMenuLoading(true);
     setErr('');
-    const res = await api.menu(r.id, safe);
-    setDishes(res.dishes);
+    try {
+      const res = await api.menu(r.id, safe);
+      setDishes(res.dishes);
+    } catch (e: any) {
+      setErr(e.message || 'Failed to load menu');
+    } finally {
+      setMenuLoading(false);
+    }
   };
 
   const addDish = async (d: Dish) => {
@@ -222,7 +231,12 @@ export const RestaurantBrowser: React.FC<Props> = ({ user, onCartUpdate, onGroup
             )}
 
             <div className="flex-1 overflow-y-auto p-5 space-y-2.5">
-              {dishes.map((d) => {
+              {menuLoading ? (
+                <div className="text-center py-10 text-slate-400 text-xs">Loading menu...</div>
+              ) : dishes.length === 0 ? (
+                <div className="text-center py-10 text-slate-500 text-xs">No dishes match your filter.</div>
+              ) : (
+                dishes.map((d) => {
                 const blocked = d.safe_for_user === false;
                 return (
                   <div
@@ -276,7 +290,8 @@ export const RestaurantBrowser: React.FC<Props> = ({ user, onCartUpdate, onGroup
                     </button>
                   </div>
                 );
-              })}
+              })
+              )}
             </div>
           </div>
         </div>
