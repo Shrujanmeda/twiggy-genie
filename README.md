@@ -1,7 +1,8 @@
 # Twiggy Genie — Order Food from Any AI Assistant, Over MCP
 
 > **India AI Open · Round 2 · AI Engineer (Build)**  
-> Safe, user-isolated food ordering across 6 Indian cities (120 restaurants, 3,000 dishes) powered by **FastAPI**, **Neon Postgres**, **Official Python MCP SDK v2** (`/mcp`), **Gemini 3.5 Flash-Lite**, and **React + Vite + Tailwind**.
+> **Live App:** https://twiggy-genie-591f.onrender.com · **Live MCP Endpoint:** `https://twiggy-genie-591f.onrender.com/mcp`  
+> Safe, user-isolated food ordering across 6 Indian cities (120 restaurants, 3,000 dishes) powered by **FastAPI**, **Neon Postgres**, **Official Python MCP SDK v2** (`/mcp`), **Groq (`openai/gpt-oss-120b`) + Gemini failover**, and **React + Vite + Tailwind**.
 
 ---
 
@@ -29,7 +30,7 @@
 
 ### 1. Create a Fresh Test Token
 ```bash
-curl -X POST https://<YOUR-LIVE-URL>/api/eval/token \
+curl -X POST https://twiggy-genie-591f.onrender.com/api/eval/token \
   -H "Content-Type: application/json" \
   -d '{"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500}'
 ```
@@ -43,7 +44,7 @@ Returns:
 ```
 
 ### 2. Connect Any MCP Client to `/mcp`
-Streamable HTTP endpoint: **`https://<YOUR-LIVE-URL>/mcp`** (also works with trailing slash `/mcp/`).  
+Streamable HTTP endpoint: **`https://twiggy-genie-591f.onrender.com/mcp`** (also works with trailing slash `/mcp/`).  
 Pass header: **`Authorization: Bearer <token>`**.
 
 Example config for **Cursor / Claude Desktop / MCP Inspector**:
@@ -51,7 +52,7 @@ Example config for **Cursor / Claude Desktop / MCP Inspector**:
 {
   "mcpServers": {
     "twiggy-genie": {
-      "url": "https://<YOUR-LIVE-URL>/mcp",
+      "url": "https://twiggy-genie-591f.onrender.com/mcp",
       "headers": {
         "Authorization": "Bearer <token>"
       }
