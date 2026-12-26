@@ -161,7 +161,7 @@ export const AuthModal: React.FC<Props> = ({ onAuth }) => {
             </button>
           </div>
 
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form key={mode} onSubmit={handleSubmit} autoComplete={mode === 'signup' ? 'off' : 'on'} className="space-y-4">
             {mode === 'signup' && (
               <div>
                 <label className="text-xs font-medium text-slate-400 block mb-1">Full Name</label>
@@ -183,6 +183,8 @@ export const AuthModal: React.FC<Props> = ({ onAuth }) => {
               <div className="relative">
                 <Mail className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
                 <input
+                  key={`${mode}-email`}
+                  name={mode === 'signup' ? 'signup_email' : 'email'}
                   required
                   type="email"
                   autoComplete={mode === 'signup' ? 'off' : 'email'}
@@ -199,6 +201,8 @@ export const AuthModal: React.FC<Props> = ({ onAuth }) => {
               <div className="relative">
                 <Lock className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
                 <input
+                  key={`${mode}-password`}
+                  name={mode === 'signup' ? 'signup_password' : 'password'}
                   required
                   type="password"
                   autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
