@@ -12,8 +12,8 @@ interface Props {
 
 export const AuthModal: React.FC<Props> = ({ onAuth }) => {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
-  const [email, setEmail] = useState('demo@twiggy.ai');
-  const [password, setPassword] = useState('TwiggyDemo@2026');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [city, setCity] = useState('Bengaluru');
   const [diet, setDiet] = useState<DietType>('veg');
@@ -133,7 +133,12 @@ export const AuthModal: React.FC<Props> = ({ onAuth }) => {
           <div className="flex gap-2 p-1 rounded-xl bg-surface-950 border border-slate-800 mb-6">
             <button
               type="button"
-              onClick={() => setMode('login')}
+              onClick={() => {
+                setMode('login');
+                setEmail('');
+                setPassword('');
+                setError('');
+              }}
               className={`flex-1 py-2 text-sm font-semibold rounded-lg transition ${
                 mode === 'login' ? 'bg-brand-500 text-white' : 'text-slate-400 hover:text-white'
               }`}
@@ -142,7 +147,12 @@ export const AuthModal: React.FC<Props> = ({ onAuth }) => {
             </button>
             <button
               type="button"
-              onClick={() => setMode('signup')}
+              onClick={() => {
+                setMode('signup');
+                setEmail('');
+                setPassword('');
+                setError('');
+              }}
               className={`flex-1 py-2 text-sm font-semibold rounded-lg transition ${
                 mode === 'signup' ? 'bg-brand-500 text-white' : 'text-slate-400 hover:text-white'
               }`}
@@ -175,10 +185,11 @@ export const AuthModal: React.FC<Props> = ({ onAuth }) => {
                 <input
                   required
                   type="email"
+                  autoComplete={mode === 'signup' ? 'off' : 'email'}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="you@example.com"
-                  className="w-full pl-9 pr-3 py-2 rounded-xl bg-surface-950 border border-slate-700/80 text-sm text-white focus:outline-none focus:border-brand-500"
+                  className="w-full pl-9 pr-3 py-2 rounded-xl bg-surface-950 border border-slate-700/80 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-brand-500"
                 />
               </div>
             </div>
@@ -190,11 +201,12 @@ export const AuthModal: React.FC<Props> = ({ onAuth }) => {
                 <input
                   required
                   type="password"
+                  autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                   minLength={6}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full pl-9 pr-3 py-2 rounded-xl bg-surface-950 border border-slate-700/80 text-sm text-white focus:outline-none focus:border-brand-500"
+                  placeholder={mode === 'signup' ? 'Create a password (min 6 chars)' : 'Enter your password'}
+                  className="w-full pl-9 pr-3 py-2 rounded-xl bg-surface-950 border border-slate-700/80 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-brand-500"
                 />
               </div>
             </div>
